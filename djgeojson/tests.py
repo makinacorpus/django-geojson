@@ -1,4 +1,5 @@
 import json
+from io import StringIO
 
 import django
 from django.conf import settings
@@ -6,6 +7,7 @@ from django.contrib.gis.db import models
 from django.contrib.gis.geos import GeometryCollection, LineString, Point
 from django.core import serializers
 from django.core.exceptions import SuspiciousOperation, ValidationError
+from django.core.management import call_command
 from django.forms import HiddenInput
 from django.test import TestCase
 from django.utils.encoding import smart_str
@@ -245,6 +247,27 @@ class ForeignKeyTest(TestCase):
         self.route = Route.objects.create(
             name='green', geom="LINESTRING (0 0, 1 1)")
         Sign(label='A', route=self.route).save()
+
+    def test_dumpdata(self):
+        output = StringIO()
+        call_command('dumpdata', 'djgeojson.Sign', format='geojson', stdout=output)
+        feature, = json.loads(output.getvalue())['features']
+        self.assertEqual(feature['id'], Sign.objects.get().pk)
+        self.assertEqual(feature['properties']['route'], self.route.pk)
+        self.assertEqual(feature['geometry']['coordinates'], [0.5, 0.5])
+
+    def test_dumpdata_natural_keys(self):
+        output = StringIO()
+        call_command('dumpdata', 'djgeojson.Route', 'djgeojson.Sign',
+                     '--natural-foreign', '--natural-primary',
+                     format='geojson', stdout=output)
+        features = json.loads(output.getvalue())['features']
+        self.assertEqual(len(features), 2)
+        for feature in features:
+            self.assertNotIn('id', feature)
+        by_model = {f['properties']['model']: f for f in features}
+        self.assertEqual(by_model['djgeojson.route']['properties']['name'], 'green')
+        self.assertEqual(by_model['djgeojson.sign']['properties']['route'], 'green')
 
     def test_serialize_foreign(self):
         serializer = Serializer()
