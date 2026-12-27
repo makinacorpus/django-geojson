@@ -7,8 +7,10 @@
 """
 import json
 import logging
+from collections.abc import Iterator
 from contextlib import contextmanager
 from io import StringIO  # NOQA
+from itertools import groupby
 
 import django
 from django.db.models.base import Model
@@ -200,7 +202,8 @@ class Serializer(PythonSerializer):
                 primary_key = getattr(obj, self.primary_key)
             else:
                 primary_key = obj[self.primary_key]
-        elif isinstance(obj, Model):
+        elif isinstance(obj, Model) and not (
+                self.use_natural_primary_keys and hasattr(obj, 'natural_key')):
             primary_key = obj.pk
 
         if primary_key:
@@ -234,6 +237,7 @@ class Serializer(PythonSerializer):
                 logger.warn("No GeometryField found in object")
 
         self.feature_collection["features"].append(self._current)
+        self.progress_bar.update(len(self.feature_collection["features"]))
         self._current = None
 
     def end_serialization(self):
@@ -399,14 +403,17 @@ class Serializer(PythonSerializer):
             self.end_object(obj)
 
     def serialize_queryset(self, queryset):
-        opts = queryset.model._meta
+        self._serialize_models(queryset.model, queryset)
+
+    def _serialize_models(self, model, objects):
+        opts = model._meta
         local_fields = opts.local_fields
         many_to_many_fields = opts.many_to_many
         reversed_fields = [obj.field for obj in get_all_related_objects(opts)]
         reversed_fields += [obj.field for obj in get_all_related_many_to_many_objects(opts)]
 
-        # populate each queryset obj as a feature
-        for obj in queryset:
+        # populate each model instance as a feature
+        for obj in objects:
             self.start_object(obj)
 
             # handle the geometry field
@@ -454,7 +461,10 @@ class Serializer(PythonSerializer):
         self.primary_key = options.get("primary_key", None)
         self.properties = options.get("properties")
         self.geometry_field = options.get("geometry_field", "geom")
-        self.use_natural_keys = options.get("use_natural_keys", False)
+        self.use_natural_keys = options.pop("use_natural_foreign_keys", options.get("use_natural_keys", False))
+        self.use_natural_primary_keys = options.pop("use_natural_primary_keys", False)
+        self.progress_bar = self.progress_class(
+            options.pop("progress_output", None), options.pop("object_count", 0))
         self.bbox = options.get("bbox", None)
         self.bbox_auto = options.get("bbox_auto", None)
         self.srid = options.get("srid", GEOJSON_DEFAULT_SRID)
@@ -471,6 +481,11 @@ class Serializer(PythonSerializer):
 
         elif isinstance(queryset, QuerySet):
             self.serialize_queryset(queryset)
+
+        elif isinstance(queryset, Iterator):
+            # dumpdata yields instances of one or more models in a single pass.
+            for model, objects in groupby(queryset, type):
+                self._serialize_models(model, objects)
 
         self.end_serialization()
         return self.getvalue()
